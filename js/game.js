@@ -1,466 +1,345 @@
-/* =============================================
-   LUNO — Game Logic
-   ============================================= */
+/* ═══════════════════════════════════════════
+   LUNO — Game Logic (complete rewrite)
+   ═══════════════════════════════════════════ */
 
 LUNO.Game = class {
-
-  constructor(humanPlayerIndex = 0) {
-    this.humanIndex = humanPlayerIndex;
-    this.players = [];
-    this.currentPlayerIndex = humanPlayerIndex; // Human goes first
-    this.direction = 1;  // 1 = clockwise (next index), -1 = counter
+  constructor(humanIdx = 0) {
+    this.humanIdx = humanIdx;
+    this.curPI = humanIdx;       // current player index
+    this.dir = 1;                // 1=CW, -1=CCW
     this.drawPile = [];
-    this.discardPile = [];
-    this.activeColor = null;   // color the next player must match
-    this.lastPlayedCard = null;
-    this.phase = 'SELECT_CARD'; // SELECT_CARD | SELECT_TOKEN | AI_TURN | ANIMATING | GAME_OVER
-    this.selectedCardIndex = -1;
-    this.validMoves = [];        // populated when a card is selected
+    this.discPile = [];
+    this.activeClr = null;
+    this.lastCard = null;
+    this.phase = 'CARD';         // CARD | TOKEN | AI | ANIM | OVER
+    this.selCard = -1;
+    this.moves = [];
     this.winner = -1;
     this.log = [];
-    this.turnCount = 1;
-    this.mustCallLuno = -1;      // playerIndex who must call, or -1
-    this.lunoCalled = false;
-    this.callbacks = {};         // event callbacks
+    this.turnN = 1;
+    this.lunoNeeded = -1;
+    this.lunoDone = false;
+    this.cb = {};
 
-    this._init();
-  }
-
-  /* ── Initialisation ─────────────────────── */
-
-  _init() {
-    // Create players
+    // Build players
+    this.P = [];
     for (let i = 0; i < 4; i++) {
-      this.players.push({
-        index: i,
-        color: LUNO.PLAYER_COLORS[i],
-        name:  LUNO.PLAYER_NAMES[i],
-        tokens: Array.from({ length: 4 }, () => ({
-          inBase: true, pathPos: -1, homePos: -1, finished: false,
-        })),
-        hand: [],
-        isAI: i !== this.humanIndex,
-        finished: false,
-        tokensHome: 0,
+      this.P.push({
+        idx: i, color: LUNO.COLORS[i], name: LUNO.NAMES[i],
+        tok: Array.from({ length: 4 }, () => ({ base: true, pos: -1, home: -1, done: false })),
+        hand: [], ai: i !== humanIdx, nHome: 0,
       });
     }
 
     // Deck
-    this.drawPile = LUNO.shuffle(LUNO.createDeck());
-    // Deal 7 cards each
-    for (const p of this.players) {
-      for (let i = 0; i < 7; i++) p.hand.push(this.drawPile.pop());
-    }
-    // Starting discard (avoid action / wild as first card)
-    let firstCard;
+    this.drawPile = LUNO.shuffle(LUNO.mkDeck());
+    for (const p of this.P) for (let i = 0; i < 7; i++) p.hand.push(this.drawPile.pop());
+
+    // First discard (must be a number)
+    let first;
     do {
-      firstCard = this.drawPile.pop();
-      if (firstCard.type !== 'number') {
-        this.drawPile.unshift(firstCard);
-        LUNO.shuffle(this.drawPile);
-        firstCard = null;
-      }
-    } while (!firstCard);
-    this.discardPile.push(firstCard);
-    this.lastPlayedCard = firstCard;
-    this.activeColor = firstCard.color;
-
-    this.addLog(`Game starts! Match: ${LUNO.cardLabel(firstCard)} ${firstCard.color}`);
+      first = this.drawPile.pop();
+      if (first.t !== 'num') { this.drawPile.unshift(first); LUNO.shuffle(this.drawPile); first = null; }
+    } while (!first);
+    this.discPile.push(first);
+    this.lastCard = first;
+    this.activeClr = first.c;
+    this._log(`Game starts! Match: ${first.c.toUpperCase()} ${first.v}`);
   }
 
-  /* ── Helpers ────────────────────────────── */
+  /* ── Events ── */
+  on(e, fn) { this.cb[e] = fn; }
+  _emit(e, d) { this.cb[e] && this.cb[e](d); }
+  _log(m) { this.log.unshift(m); if (this.log.length > 60) this.log.length = 60; this._emit('log', m); }
 
-  on(evt, fn) { this.callbacks[evt] = fn; }
-  emit(evt, data) { if (this.callbacks[evt]) this.callbacks[evt](data); }
+  cur() { return this.P[this.curPI]; }
+  isHuman() { return this.curPI === this.humanIdx; }
+  human() { return this.P[this.humanIdx]; }
 
-  currentPlayer()  { return this.players[this.currentPlayerIndex]; }
-  isHumanTurn()    { return this.currentPlayerIndex === this.humanIndex; }
-  humanPlayer()    { return this.players[this.humanIndex]; }
-
-  addLog(msg) {
-    this.log.unshift(msg);
-    if (this.log.length > 60) this.log.length = 60;
-    this.emit('log', msg);
-  }
-
-  /* ── Card Playability (UNO rules) ──────── */
-
-  isCardPlayable(card) {
-    if (!card) return false;
-    if (card.type === 'wild' || card.type === 'wild4') return true;
-    if (card.color === this.activeColor) return true;
-    if (this.lastPlayedCard) {
-      // Match value (numbers) or type (actions)
-      if (card.type === 'number' && this.lastPlayedCard.type === 'number'
-          && card.value === this.lastPlayedCard.value) return true;
-      if (card.type !== 'number' && card.type === this.lastPlayedCard.type) return true;
+  /* ══════════════════════════════════════════
+     Card Playability (UNO rules)
+     ══════════════════════════════════════════ */
+  canPlay(cd) {
+    if (!cd) return false;
+    if (cd.t === 'wild' || cd.t === 'w4') return true;
+    if (cd.c === this.activeClr) return true;
+    if (this.lastCard) {
+      if (cd.t === 'num' && this.lastCard.t === 'num' && cd.v === this.lastCard.v) return true;
+      if (cd.t !== 'num' && cd.t === this.lastCard.t) return true;
     }
     return false;
   }
 
-  getPlayableIndices(playerIndex) {
-    const hand = this.players[playerIndex].hand;
-    const indices = [];
-    for (let i = 0; i < hand.length; i++) {
-      if (this.isCardPlayable(hand[i])) indices.push(i);
+  playableIdxs(pi) {
+    return this.P[pi].hand.map((c, i) => this.canPlay(c) ? i : -1).filter(i => i >= 0);
+  }
+
+  hasPlay(pi) { return this.playableIdxs(pi).length > 0; }
+
+  /* ══════════════════════════════════════════
+     Movement Calculation
+     ══════════════════════════════════════════ */
+  _calcMove(tok, pi, steps) {
+    if (tok.done || tok.base) return null;
+    if (tok.home >= 0) {
+      const nh = tok.home + steps;
+      if (nh > 5) return null;
+      return { pos: -1, home: nh, done: nh === 5 };
     }
-    return indices;
+    const start = LUNO.STARTS[pi];
+    const dist = (tok.pos - start + 52) % 52;
+    const nd = dist + steps;
+    if (nd <= 51) return { pos: (tok.pos + steps) % 52, home: -1, done: false };
+    if (nd <= 57) { const h = nd - 52; return { pos: -1, home: h, done: h === 5 }; }
+    return null;
   }
 
-  canPlay(playerIndex) {
-    return this.getPlayableIndices(playerIndex).length > 0;
+  _tokZone(tok) { return tok.pos >= 0 ? LUNO.zoneOf(tok.pos) : null; }
+
+  _startFree(pi) {
+    return !this.P[pi].tok.some(t => t.pos === LUNO.STARTS[pi]);
   }
 
-  /* ── Movement Calculation ───────────────── */
+  /* ══════════════════════════════════════════
+     Valid Moves for a Card
+     ══════════════════════════════════════════ */
+  getMoves(pi, ci) {
+    const p = this.P[pi], cd = p.hand[ci];
+    if (!cd) return [];
+    const mv = [];
+    const canDeploy = cd.c === p.color || cd.t === 'wild' || cd.t === 'w4';
+    const hasDeploy = canDeploy && p.tok.some(t => t.base) && this._startFree(pi);
 
-  /** Returns new position object or null if invalid. */
-  calcMove(token, playerIndex, steps) {
-    if (token.finished || token.inBase) return null;
-
-    // Already in home column
-    if (token.homePos >= 0) {
-      const hp = token.homePos + steps;
-      if (hp > 5) return null;
-      return { pathPos: -1, homePos: hp, finished: hp === 5 };
-    }
-
-    // On main path
-    const start = LUNO.PLAYER_STARTS[playerIndex];
-    const dist  = (token.pathPos - start + 52) % 52;
-    const nd    = dist + steps;
-
-    if (nd <= 51) {
-      return { pathPos: (token.pathPos + steps) % 52, homePos: -1, finished: false };
-    } else if (nd <= 57) {
-      const hp = nd - 52;
-      return { pathPos: -1, homePos: hp, finished: hp === 5 };
-    }
-    return null; // overshoot
-  }
-
-  /** Color zone the token currently sits in (null if not on main path). */
-  tokenZone(token) {
-    if (token.pathPos < 0) return null;
-    return LUNO.getZoneColor(token.pathPos);
-  }
-
-  /** Is the player's start square occupied by their own token? */
-  startOccupied(pi) {
-    const s = LUNO.PLAYER_STARTS[pi];
-    return this.players[pi].tokens.some(t => t.pathPos === s);
-  }
-
-  /* ── Valid Moves for a Selected Card ────── */
-
-  getValidMoves(playerIndex, cardIndex) {
-    const player = this.players[playerIndex];
-    const card   = player.hand[cardIndex];
-    if (!card) return [];
-    const moves = [];
-
-    const canDeploy = () => {
-      const bt = player.tokens.findIndex(t => t.inBase);
-      return bt >= 0 && !this.startOccupied(playerIndex) ? bt : -1;
-    };
-
-    switch (card.type) {
-
-      case 'number': {
-        if (card.value === 0) {
-          // Swap two of your own on-board tokens
-          const onBoard = player.tokens
-            .map((t,i) => ({ t, i }))
-            .filter(x => !x.t.inBase && !x.t.finished && x.t.pathPos >= 0);
-          for (let a = 0; a < onBoard.length; a++)
-            for (let b = a+1; b < onBoard.length; b++)
-              moves.push({ type:'swap', tokenA: onBoard[a].i, tokenB: onBoard[b].i });
-          // Also just a "pass" action if no swaps possible
-          if (moves.length === 0) moves.push({ type:'action', effect:'none' });
-        } else {
-          // Move a token forward
-          for (let ti = 0; ti < 4; ti++) {
-            const tok = player.tokens[ti];
-            if (tok.inBase || tok.finished) continue;
-            const bonus = (card.color && this.tokenZone(tok) === card.color) ? 2 : 0;
-            const total = card.value + bonus;
-            const dest  = this.calcMove(tok, playerIndex, total);
-            if (dest) moves.push({ type:'move', tokenIndex: ti, steps: total, dest, bonus });
+    if (cd.t === 'num' && cd.v === 0) {
+      // ══ ZERO CARD: swap with opponent token ══
+      const myOnBoard = p.tok.map((t, i) => ({ t, i })).filter(x => !x.t.base && !x.t.done && x.t.pos >= 0);
+      for (const my of myOnBoard) {
+        for (let opi = 0; opi < 4; opi++) {
+          if (opi === pi) continue;
+          for (let oti = 0; oti < 4; oti++) {
+            const ot = this.P[opi].tok[oti];
+            if (!ot.base && !ot.done && ot.pos >= 0 && !LUNO.SAFE.includes(ot.pos)) {
+              mv.push({ type: 'swap0', myTI: my.i, oppPI: opi, oppTI: oti });
+            }
           }
         }
-        // Deploy option (matching color or zero of matching color)
-        if (card.color === player.color) {
-          const bt = canDeploy();
-          if (bt >= 0) moves.push({ type:'deploy', tokenIndex: bt });
-        }
-        // If nothing is possible, card still played (wasted)
-        if (moves.length === 0) moves.push({ type:'action', effect:'none' });
-        break;
       }
+      if (hasDeploy) mv.push({ type: 'deploy' });
+      if (mv.length === 0) mv.push({ type: 'noop' });
 
-      case 'skip':
-      case 'reverse':
-      case 'draw2':
-        moves.push({ type:'action', effect: card.type });
-        // Deploy if matching
-        if (card.color === player.color) {
-          const bt = canDeploy();
-          if (bt >= 0) moves.push({ type:'deploy', tokenIndex: bt });
-        }
-        break;
-
-      case 'wild': {
-        for (let ti = 0; ti < 4; ti++) {
-          const tok = player.tokens[ti];
-          if (tok.inBase || tok.finished) continue;
-          // Can move 1–5
-          for (let s = 1; s <= 5; s++) {
-            const dest = this.calcMove(tok, playerIndex, s);
-            if (dest) moves.push({ type:'move', tokenIndex: ti, steps: s, dest, bonus:0 });
-          }
-        }
-        const bt = canDeploy();
-        if (bt >= 0) moves.push({ type:'deploy', tokenIndex: bt });
-        if (moves.length === 0) moves.push({ type:'action', effect:'none' });
-        break;
+    } else if (cd.t === 'num') {
+      // ══ NUMBER CARD: move forward ══
+      for (let ti = 0; ti < 4; ti++) {
+        const tok = p.tok[ti];
+        if (tok.base || tok.done) continue;
+        const bonus = (cd.c && this._tokZone(tok) === cd.c) ? 2 : 0;
+        const total = cd.v + bonus;
+        const dest = this._calcMove(tok, pi, total);
+        if (dest) mv.push({ type: 'move', ti, steps: total, dest, bonus });
       }
+      if (hasDeploy) mv.push({ type: 'deploy' });
+      if (mv.length === 0) mv.push({ type: 'noop' });
 
-      case 'wild4': {
-        for (let ti = 0; ti < 4; ti++) {
-          const tok = player.tokens[ti];
-          if (tok.inBase || tok.finished) continue;
-          for (let s = 1; s <= 8; s++) {
-            const dest = this.calcMove(tok, playerIndex, s);
-            if (dest) moves.push({ type:'move', tokenIndex: ti, steps: s, dest, bonus:0 });
-          }
+    } else if (cd.t === 'skip' || cd.t === 'rev' || cd.t === 'd2') {
+      // ══ ACTION CARDS ══
+      mv.push({ type: 'action', effect: cd.t });
+      if (hasDeploy) mv.push({ type: 'deploy' });
+
+    } else if (cd.t === 'wild') {
+      // ══ WILD: move 1-5 ══
+      for (let ti = 0; ti < 4; ti++) {
+        const tok = p.tok[ti];
+        if (tok.base || tok.done) continue;
+        // pick best range for this token
+        for (let s = 1; s <= 5; s++) {
+          const dest = this._calcMove(tok, pi, s);
+          if (dest) mv.push({ type: 'move', ti, steps: s, dest, bonus: 0 });
         }
-        const bt = canDeploy();
-        if (bt >= 0) moves.push({ type:'deploy', tokenIndex: bt });
-        if (moves.length === 0) moves.push({ type:'action', effect:'none' });
-        break;
       }
+      if (hasDeploy) mv.push({ type: 'deploy' });
+      if (mv.length === 0) mv.push({ type: 'noop' });
+
+    } else if (cd.t === 'w4') {
+      // ══ WILD+4: move 1-8 ══
+      for (let ti = 0; ti < 4; ti++) {
+        const tok = p.tok[ti];
+        if (tok.base || tok.done) continue;
+        for (let s = 1; s <= 8; s++) {
+          const dest = this._calcMove(tok, pi, s);
+          if (dest) mv.push({ type: 'move', ti, steps: s, dest, bonus: 0 });
+        }
+      }
+      if (hasDeploy) mv.push({ type: 'deploy' });
+      if (mv.length === 0) mv.push({ type: 'noop' });
     }
-    return moves;
+    return mv;
   }
 
-  /* ── Execute a Move ─────────────────────── */
+  /* ══════════════════════════════════════════
+     Execute Play
+     ══════════════════════════════════════════ */
+  exec(pi, ci, move, chosenClr) {
+    const p = this.P[pi];
+    const cd = p.hand.splice(ci, 1)[0];
+    this.discPile.push(cd);
+    this.lastCard = cd;
+    this.activeClr = chosenClr || cd.c || this.activeClr;
 
-  /**
-   * Plays cardIndex from player's hand, executing the chosen move.
-   * For wild/wild4 cards, chosenColor is the colour chosen.
-   * Returns { captured, deployed, finished, effect }.
-   */
-  executePlay(playerIndex, cardIndex, move, chosenColor) {
-    const player = this.players[playerIndex];
-    const card   = player.hand.splice(cardIndex, 1)[0];
-
-    // Discard
-    this.discardPile.push(card);
-    this.lastPlayedCard = card;
-    this.activeColor = chosenColor || card.color || this.activeColor;
-
-    const result = { captured: null, deployed: false, finished: false, effect: null };
+    const res = { captured: null, deployed: false, finished: false, effect: null, ti: -1 };
 
     switch (move.type) {
 
       case 'deploy': {
-        const tok = player.tokens[move.tokenIndex];
-        tok.inBase  = false;
-        tok.pathPos = LUNO.PLAYER_STARTS[playerIndex];
-        tok.homePos = -1;
-        result.deployed = true;
-        this.addLog(`${player.name} deploys a token!`);
-        // Check capture at start
-        result.captured = this._checkCapture(tok.pathPos, playerIndex);
+        const bti = p.tok.findIndex(t => t.base);
+        if (bti >= 0) {
+          const tok = p.tok[bti];
+          tok.base = false;
+          tok.pos = LUNO.STARTS[pi];
+          tok.home = -1;
+          res.deployed = true;
+          res.ti = bti;
+          this._log(`${p.name} deploys token ${bti + 1}!`);
+          res.captured = this._capture(tok.pos, pi);
+        }
         break;
       }
 
       case 'move': {
-        const tok = player.tokens[move.tokenIndex];
-        const oldPath = tok.pathPos;
-        tok.pathPos = move.dest.pathPos;
-        tok.homePos = move.dest.homePos;
-        tok.finished = move.dest.finished;
-
-        const bonusStr = move.bonus ? ` (+${move.bonus} bonus!)` : '';
-        this.addLog(`${player.name} moves token ${move.steps} squares${bonusStr}`);
-
-        if (tok.finished) {
-          player.tokensHome++;
-          this.addLog(`🏠 ${player.name} token reaches HOME!`);
-          result.finished = true;
-        }
-        // Capture (only on main path)
-        if (tok.pathPos >= 0) {
-          result.captured = this._checkCapture(tok.pathPos, playerIndex);
-        }
+        const tok = p.tok[move.ti];
+        tok.pos = move.dest.pos;
+        tok.home = move.dest.home;
+        tok.done = move.dest.done;
+        res.ti = move.ti;
+        const bstr = move.bonus ? ` (+${move.bonus} bonus!)` : '';
+        this._log(`${p.name} moves token ${move.ti + 1} by ${move.steps}${bstr}`);
+        if (tok.done) { p.nHome++; res.finished = true; this._log(`🏠 ${p.name} token ${move.ti + 1} HOME!`); }
+        if (tok.pos >= 0) res.captured = this._capture(tok.pos, pi);
         break;
       }
 
-      case 'swap': {
-        const tA = player.tokens[move.tokenA];
-        const tB = player.tokens[move.tokenB];
-        const tmp = tA.pathPos;
-        tA.pathPos = tB.pathPos;
-        tB.pathPos = tmp;
-        this.addLog(`${player.name} swaps two tokens!`);
+      case 'swap0': {
+        const myTok = p.tok[move.myTI];
+        const oppTok = this.P[move.oppPI].tok[move.oppTI];
+        const tmp = myTok.pos;
+        myTok.pos = oppTok.pos;
+        oppTok.pos = tmp;
+        res.ti = move.myTI;
+        this._log(`🔄 ${p.name} swaps with ${this.P[move.oppPI].name}'s token!`);
         break;
       }
 
       case 'action': {
-        const eff = move.effect || card.type;
-        result.effect = eff;
-        if (eff === 'skip') {
-          this.addLog(`⊘ ${player.name} plays Skip!`);
-        } else if (eff === 'reverse') {
-          this.direction *= -1;
-          this.addLog(`⟳ ${player.name} reverses direction!`);
-        } else if (eff === 'draw2') {
-          const ni = this._nextPlayerIndex();
-          this.drawCards(ni, 2);
-          this.addLog(`+2 — ${this.players[ni].name} draws 2 cards!`);
-        } else if (eff === 'none') {
-          this.addLog(`${player.name} plays a card (no move available)`);
+        res.effect = move.effect;
+        if (move.effect === 'skip') {
+          this._log(`⊘ ${p.name} plays Skip!`);
+        } else if (move.effect === 'rev') {
+          this.dir *= -1;
+          this._log(`⟳ ${p.name} reverses direction!`);
+        } else if (move.effect === 'd2') {
+          const ni = this._nextPI();
+          this._draw(ni, 2);
+          this._log(`+2 — ${this.P[ni].name} draws 2!`);
         }
         break;
       }
+
+      case 'noop':
+        this._log(`${p.name} plays a card (no move)`);
+        break;
     }
 
-    // Wild Draw Four effect (always applies on top of move)
-    if (card.type === 'wild4' && move.type !== 'action') {
-      const ni = this._nextPlayerIndex();
-      this.drawCards(ni, 4);
-      result.effect = 'draw4skip';
-      this.addLog(`🌈+4 — ${this.players[ni].name} draws 4 cards and is skipped!`);
-    } else if (card.type === 'wild') {
-      this.addLog(`🌈 ${player.name} plays Wild — colour is now ${this.activeColor}`);
+    // Wild+4 draw effect (always fires)
+    if (cd.t === 'w4' && move.type !== 'noop') {
+      const ni = this._nextPI();
+      this._draw(ni, 4);
+      res.effect = 'w4skip';
+      this._log(`🌈+4 — ${this.P[ni].name} draws 4 & skipped!`);
+    } else if (cd.t === 'wild') {
+      this._log(`🌈 Wild → colour is ${this.activeClr}`);
     }
 
-    // Check LUNO
-    if (player.hand.length === 1) {
-      this.mustCallLuno = playerIndex;
-      this.lunoCalled = false;
-    }
+    // LUNO check
+    if (p.hand.length === 1) { this.lunoNeeded = pi; this.lunoDone = false; }
 
-    // Check win
-    if (player.tokensHome >= 4) {
-      player.finished = true;
-      this.winner = playerIndex;
-      this.phase = 'GAME_OVER';
-      this.addLog(`🎉🎉🎉 ${player.name} WINS THE GAME! 🎉🎉🎉`);
+    // Win check
+    if (p.nHome >= 4) {
+      p.finished = true; this.winner = pi; this.phase = 'OVER';
+      this._log(`🎉🎉🎉 ${p.name} WINS! 🎉🎉🎉`);
     }
-
-    return result;
+    return res;
   }
 
-  /* ── Drawing Cards ─────────────────────── */
-
-  drawCards(playerIndex, count = 1) {
-    const player = this.players[playerIndex];
-    for (let i = 0; i < count; i++) {
-      if (this.drawPile.length === 0) this._reshuffleDiscard();
-      if (this.drawPile.length > 0) player.hand.push(this.drawPile.pop());
+  /* ── Draw ── */
+  _draw(pi, n = 1) {
+    for (let i = 0; i < n; i++) {
+      if (!this.drawPile.length) this._reshuffle();
+      if (this.drawPile.length) this.P[pi].hand.push(this.drawPile.pop());
     }
   }
-
-  /** Player draws instead of playing. */
-  drawInsteadOfPlay(playerIndex) {
-    this.drawCards(playerIndex, 1);
-    const drawn = this.players[playerIndex].hand[this.players[playerIndex].hand.length - 1];
-    this.addLog(`${this.players[playerIndex].name} draws a card`);
-    // If drawn card is playable, it MAY be played (handled by controller)
-    return drawn;
+  drawCard(pi) {
+    this._draw(pi, 1);
+    this._log(`${this.P[pi].name} draws a card`);
+    return this.P[pi].hand[this.P[pi].hand.length - 1];
+  }
+  _reshuffle() {
+    if (this.discPile.length <= 1) return;
+    const top = this.discPile.pop();
+    this.drawPile = LUNO.shuffle(this.discPile);
+    this.discPile = [top];
+    this._log('🔄 Deck reshuffled');
   }
 
-  _reshuffleDiscard() {
-    if (this.discardPile.length <= 1) return;
-    const top = this.discardPile.pop();
-    this.drawPile = LUNO.shuffle(this.discardPile);
-    this.discardPile = [top];
-    this.addLog('🔄 Discard pile reshuffled into draw pile');
+  /* ── Turn ── */
+  _nextPI(from) {
+    const f = from !== undefined ? from : this.curPI;
+    return (f + this.dir + 4) % 4;
   }
 
-  /* ── Turn Advancement ──────────────────── */
-
-  _nextPlayerIndex(from) {
-    const f = from !== undefined ? from : this.currentPlayerIndex;
-    return (f + this.direction + 4) % 4;
-  }
-
-  advanceTurn(skipNext = false) {
-    // LUNO penalty check
-    if (this.mustCallLuno >= 0 && !this.lunoCalled) {
-      const p = this.players[this.mustCallLuno];
-      if (p.hand.length === 1) {
-        this.drawCards(this.mustCallLuno, 4);
-        this.addLog(`⚠️ ${p.name} forgot to call LUNO! Draws 4 penalty cards.`);
-      }
+  advance(skip = false) {
+    // LUNO penalty
+    if (this.lunoNeeded >= 0 && !this.lunoDone && this.P[this.lunoNeeded].hand.length === 1) {
+      this._draw(this.lunoNeeded, 4);
+      this._log(`⚠️ ${this.P[this.lunoNeeded].name} forgot LUNO! +4 penalty!`);
     }
-    this.mustCallLuno = -1;
-    this.lunoCalled = false;
+    this.lunoNeeded = -1; this.lunoDone = false;
 
-    let next = this._nextPlayerIndex();
-    if (skipNext) {
-      this.addLog(`⊘ ${this.players[next].name} is skipped!`);
-      next = this._nextPlayerIndex(next);
-    }
-
-    this.currentPlayerIndex = next;
-    this.selectedCardIndex = -1;
-    this.validMoves = [];
-    this.turnCount++;
-
-    if (this.phase !== 'GAME_OVER') {
-      this.phase = this.players[next].isAI ? 'AI_TURN' : 'SELECT_CARD';
-    }
-    this.emit('turnChange');
+    let next = this._nextPI();
+    if (skip) { this._log(`⊘ ${this.P[next].name} skipped!`); next = this._nextPI(next); }
+    this.curPI = next;
+    this.selCard = -1; this.moves = [];
+    this.turnN++;
+    if (this.phase !== 'OVER') this.phase = this.P[next].ai ? 'AI' : 'CARD';
+    this._emit('turn');
   }
 
-  callLuno(playerIndex) {
-    if (this.mustCallLuno === playerIndex) {
-      this.lunoCalled = true;
-      this.addLog(`🔥 ${this.players[playerIndex].name} calls LUNO!`);
-    }
+  callLuno(pi) {
+    if (this.lunoNeeded === pi) { this.lunoDone = true; this._log(`🔥 ${this.P[pi].name} calls LUNO!`); }
   }
 
-  /* ── Capture Logic ─────────────────────── */
-
-  _checkCapture(pathPos, playerIndex) {
-    if (LUNO.SAFE_POSITIONS.includes(pathPos)) return null;
-    for (let pi = 0; pi < 4; pi++) {
-      if (pi === playerIndex) continue;
+  /* ── Capture ── */
+  _capture(pos, pi) {
+    if (LUNO.SAFE.includes(pos)) return null;
+    for (let opi = 0; opi < 4; opi++) {
+      if (opi === pi) continue;
       for (let ti = 0; ti < 4; ti++) {
-        const tok = this.players[pi].tokens[ti];
-        if (tok.pathPos === pathPos && !tok.inBase && !tok.finished) {
-          // Send back to base
-          tok.inBase  = true;
-          tok.pathPos = -1;
-          tok.homePos = -1;
-          this.addLog(`💥 ${this.players[playerIndex].name} captures ${this.players[pi].name}'s token!`);
-          return { playerIndex: pi, tokenIndex: ti };
+        const t = this.P[opi].tok[ti];
+        if (t.pos === pos && !t.base && !t.done) {
+          t.base = true; t.pos = -1; t.home = -1;
+          this._log(`💥 ${this.P[pi].name} captures ${this.P[opi].name}'s token!`);
+          return { pi: opi, ti };
         }
       }
     }
     return null;
   }
 
-  /* ── Token Screen Positions ────────────── */
-
-  getTokenGridPos(playerIndex, tokenIndex) {
-    const tok = this.players[playerIndex].tokens[tokenIndex];
-    if (tok.finished) {
-      // Show near center
-      const offsets = [[6.6,6.6],[7.4,6.6],[6.6,7.4],[7.4,7.4]];
-      return offsets[tokenIndex];
-    }
-    if (tok.inBase) {
-      return LUNO.BASE_POSITIONS[playerIndex][tokenIndex];
-    }
-    if (tok.homePos >= 0) {
-      return LUNO.HOME_COLUMNS[playerIndex][tok.homePos];
-    }
-    if (tok.pathPos >= 0) {
-      return LUNO.MAIN_PATH[tok.pathPos];
-    }
-    return [7, 7]; // fallback center
+  /* ── Token grid position for rendering ── */
+  tokGrid(pi, ti) {
+    const t = this.P[pi].tok[ti];
+    if (t.done) return [pi < 2 ? 6.6 + ti % 2 * 0.8 : 6.6 + ti % 2 * 0.8, pi === 0 || pi === 3 ? 7.4 : 6.6];
+    if (t.base) return LUNO.BASE_POS[pi][ti];
+    if (t.home >= 0) return LUNO.HOME_COL[pi][t.home];
+    if (t.pos >= 0) return LUNO.PATH[t.pos];
+    return [7, 7];
   }
 };

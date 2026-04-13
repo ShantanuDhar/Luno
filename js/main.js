@@ -1,372 +1,278 @@
-/* =============================================
-   LUNO — Main Controller
-   ============================================= */
+/* ═══════════════════════════════════════════
+   LUNO — Main Controller (complete rewrite)
+   ═══════════════════════════════════════════ */
 
 (function() {
   'use strict';
 
-  let game, renderer;
-  const AI_DELAY = 900; // ms before AI acts
+  let G, R; // game, renderer
+  const AI_MS = 850;
 
-  /* ── Start Screen ───────────────────────── */
-
+  /* ═══ Start Screen ═══ */
   document.addEventListener('DOMContentLoaded', () => {
-    // Colour picker
-    const colorBtns = document.querySelectorAll('.color-opt');
-    colorBtns.forEach(btn => {
-      btn.addEventListener('click', () => {
-        colorBtns.forEach(b => b.classList.remove('selected'));
-        btn.classList.add('selected');
+    document.querySelectorAll('.cbtn').forEach(b => {
+      b.addEventListener('click', () => {
+        document.querySelectorAll('.cbtn').forEach(x => x.classList.remove('sel'));
+        b.classList.add('sel');
       });
     });
-
-    // Start button
     document.getElementById('start-btn').addEventListener('click', () => {
-      const sel = document.querySelector('.color-opt.selected');
-      const humanIndex = parseInt(sel.dataset.color, 10);
-      startGame(humanIndex);
+      const ci = parseInt(document.querySelector('.cbtn.sel').dataset.ci, 10);
+      boot(ci);
     });
   });
 
-  /* ── Game Bootstrap ─────────────────────── */
+  /* ═══ Boot Game ═══ */
+  function boot(humanIdx) {
+    document.getElementById('start-screen').classList.add('hidden');
+    document.getElementById('game-screen').classList.remove('hidden');
 
-  function startGame(humanIndex) {
-    document.getElementById('start-screen').style.display = 'none';
-    document.getElementById('game-screen').style.display = 'flex';
+    G = new LUNO.Game(humanIdx);
+    R = new LUNO.Renderer(document.getElementById('cvs'), G);
 
-    game = new LUNO.Game(humanIndex);
-    const canvas = document.getElementById('board-canvas');
-    renderer = new LUNO.Renderer(canvas, game);
+    G.on('log', m => R.addLog(m));
+    G.on('turn', () => ui());
 
-    // Event wiring
-    game.on('log', msg => renderer.addLogEntry(msg));
-    game.on('turnChange', () => updateUI());
+    document.getElementById('cvs').addEventListener('click', onBoard);
+    document.getElementById('hand').addEventListener('click', onCard);
+    document.getElementById('draw-btn').addEventListener('click', onDraw);
+    document.getElementById('luno-btn').addEventListener('click', onLuno);
 
-    // Canvas click → token selection
-    canvas.addEventListener('click', onCanvasClick);
-
-    // Card clicks (delegated)
-    document.getElementById('player-hand').addEventListener('click', onCardClick);
-
-    // Draw button
-    document.getElementById('draw-btn').addEventListener('click', onDrawClick);
-
-    // LUNO button
-    document.getElementById('luno-btn').addEventListener('click', onLunoClick);
-
-    updateUI();
-    // If AI goes first, trigger
-    if (game.currentPlayer().isAI) scheduleAI();
+    ui();
+    if (G.cur().ai) aiGo();
   }
 
-  /* ── UI Update ──────────────────────────── */
+  /* ═══ UI Refresh ═══ */
+  function ui() {
+    if (!G || !R) return;
+    R.updTurn(); R.updPlayers(); R.updDeck();
+    R.renderLast(G.lastCard); R.renderClr(G.activeClr);
 
-  function updateUI() {
-    if (!game || !renderer) return;
+    const play = G.isHuman() && G.phase === 'CARD' ? G.playableIdxs(G.humanIdx) : [];
+    R.renderHand(G.human(), G.selCard, play);
 
-    renderer.updateTurnIndicator();
-    renderer.updatePlayerList();
-    renderer.updateDrawPile();
-    renderer.renderLastCard(game.lastPlayedCard);
-    renderer.renderActiveColor(game.activeColor);
+    document.getElementById('draw-btn').disabled = !(G.isHuman() && G.phase === 'CARD');
+    const lb = document.getElementById('luno-btn');
+    lb.classList.toggle('hidden', !(G.lunoNeeded === G.humanIdx && !G.lunoDone));
 
-    const human = game.humanPlayer();
-    const playable = game.isHumanTurn() && game.phase === 'SELECT_CARD'
-                     ? game.getPlayableIndices(game.humanIndex) : [];
-    renderer.renderHand(human, game.selectedCardIndex, playable);
-
-    // Draw button
-    const drawBtn = document.getElementById('draw-btn');
-    drawBtn.disabled = !(game.isHumanTurn() && game.phase === 'SELECT_CARD');
-
-    // LUNO button
-    const lunoBtn = document.getElementById('luno-btn');
-    lunoBtn.style.display = (game.mustCallLuno === game.humanIndex && !game.lunoCalled) ? '' : 'none';
-
-    // Phase hint
-    if (game.phase === 'GAME_OVER') {
-      const w = game.players[game.winner];
-      renderer.setPhaseHint(`🎉 ${w.name} wins!`);
-      showGameOverModal(w);
-    } else if (!game.isHumanTurn()) {
-      renderer.setPhaseHint(`${game.currentPlayer().name} is thinking…`);
-    } else if (game.phase === 'SELECT_CARD') {
-      const canP = playable.length > 0;
-      renderer.setPhaseHint(canP ? 'Select a card to play' : 'No playable cards — draw');
-    } else if (game.phase === 'SELECT_TOKEN') {
-      renderer.setPhaseHint('Select a token to move');
+    if (G.phase === 'OVER') {
+      const w = G.P[G.winner];
+      R.setMsg(`🎉 ${w.name} wins!`);
+      showEnd(w);
+    } else if (!G.isHuman()) {
+      R.setMsg(`${G.cur().name} thinking…`);
+    } else if (G.phase === 'CARD') {
+      R.setMsg(play.length ? 'Pick a card' : 'No match — draw');
+    } else if (G.phase === 'TOKEN') {
+      R.setMsg('Pick a token');
     }
 
-    renderer.setHighlights([]);
-    renderer.render();
+    if (G.phase !== 'TOKEN') R.setHL([]);
+    R.draw();
   }
 
-  /* ── Human: Card Click ──────────────────── */
+  /* ═══ Card Click ═══ */
+  function onCard(e) {
+    if (!G.isHuman() || G.phase === 'OVER') return;
 
-  function onCardClick(e) {
-    if (!game.isHumanTurn() || game.phase === 'GAME_OVER') return;
+    // Allow re-clicking during TOKEN phase to re-select
+    if (G.phase !== 'CARD' && G.phase !== 'TOKEN') return;
 
-    const cardEl = e.target.closest('.card');
-    if (!cardEl || cardEl.classList.contains('card-disabled')) return;
-
-    const idx = parseInt(cardEl.dataset.index, 10);
+    const el = e.target.closest('.card');
+    if (!el || el.classList.contains('cd')) return;
+    const idx = parseInt(el.dataset.i, 10);
     if (isNaN(idx)) return;
+    const cd = G.human().hand[idx];
+    if (!G.canPlay(cd)) return;
 
-    const card = game.humanPlayer().hand[idx];
-    if (!game.isCardPlayable(card)) return;
-
-    // If already selected and clicking again → deselect
-    if (game.selectedCardIndex === idx) {
-      game.selectedCardIndex = -1;
-      game.validMoves = [];
-      game.phase = 'SELECT_CARD';
-      updateUI();
-      return;
+    // Toggle off
+    if (G.selCard === idx) {
+      G.selCard = -1; G.moves = []; G.phase = 'CARD'; ui(); return;
     }
 
-    game.selectedCardIndex = idx;
-    game.validMoves = game.getValidMoves(game.humanIndex, idx);
+    G.selCard = idx;
+    G.moves = G.getMoves(G.humanIdx, idx);
 
-    // If card is purely an action (skip/reverse/draw2) with no deploy option,
-    // or all moves are 'action' type, execute immediately
-    const hasTokenMove = game.validMoves.some(m => m.type === 'move' || m.type === 'deploy' || m.type === 'swap');
+    // If purely action (no token interaction), execute immediately
+    const hasInteract = G.moves.some(m => m.type==='move'||m.type==='deploy'||m.type==='swap0');
 
-    if (!hasTokenMove) {
-      // Auto-execute action
-      executeHumanPlay(idx, game.validMoves[0], null);
-      return;
+    if (!hasInteract) {
+      go(idx, G.moves[0], null); return;
     }
 
-    // Need to select a token → show highlights
-    game.phase = 'SELECT_TOKEN';
+    // Need token selection
+    G.phase = 'TOKEN';
 
-    // For wild/wild4 with multiple step options per token, simplify:
-    // group by tokenIndex, pick best (highest steps) for each token
-    const simplified = simplifyMoves(game.validMoves);
-    game.validMoves = simplified;
-
-    renderer.setHighlights(simplified);
-    updateUI();
-    renderer.setHighlights(simplified);
-    renderer.render();
+    // Simplify wild moves: keep best per token
+    const simp = simplify(G.moves);
+    G.moves = simp;
+    R.setHL(simp); ui(); R.setHL(simp); R.draw();
   }
 
-  /** For wild cards with many step options, keep only the best per token. */
-  function simplifyMoves(moves) {
-    const byToken = {};
-    const others = [];
+  function simplify(moves) {
+    const byT = {}, rest = [];
     for (const m of moves) {
-      if (m.type === 'move') {
-        const key = m.tokenIndex;
-        if (!byToken[key] || m.steps > byToken[key].steps) byToken[key] = m;
-      } else {
-        others.push(m);
-      }
+      if (m.type==='move') { const k=m.ti; if(!byT[k]||m.steps>byT[k].steps)byT[k]=m; }
+      else rest.push(m);
     }
-    return [...Object.values(byToken), ...others];
+    return [...Object.values(byT), ...rest];
   }
 
-  /* ── Human: Canvas Click (Token Selection) ─ */
+  /* ═══ Board Click (Token Select) ═══ */
+  function onBoard(e) {
+    if (!G.isHuman() || G.phase !== 'TOKEN') return;
+    const rect = R.cv.getBoundingClientRect();
+    const x = (e.clientX - rect.left) * (R.cv.width / rect.width);
+    const y = (e.clientY - rect.top) * (R.cv.height / rect.height);
+    const hit = R.hitTok(x, y);
+    if (!hit) return;
 
-  function onCanvasClick(e) {
-    if (!game.isHumanTurn() || game.phase !== 'SELECT_TOKEN') return;
+    const tok = G.P[hit.pi].tok[hit.ti];
 
-    const rect = renderer.canvas.getBoundingClientRect();
-    const x = (e.clientX - rect.left) * (renderer.canvas.width / rect.width);
-    const y = (e.clientY - rect.top)  * (renderer.canvas.height / rect.height);
-
-    const hit = renderer.hitTestToken(x, y);
-    if (!hit || hit.pi !== game.humanIndex) return;
-
-    // Find matching move
-    const move = game.validMoves.find(m =>
-      (m.type === 'move' && m.tokenIndex === hit.ti) ||
-      (m.type === 'deploy' && m.tokenIndex === hit.ti) ||
-      (m.type === 'swap' && (m.tokenA === hit.ti || m.tokenB === hit.ti))
-    );
-
-    if (!move) {
-      // Maybe clicking a base token for deploy
-      const deployMove = game.validMoves.find(m => m.type === 'deploy');
-      if (deployMove && game.humanPlayer().tokens[hit.ti].inBase) {
-        executeWithColorChoice(game.selectedCardIndex, {...deployMove, tokenIndex: hit.ti});
-        return;
-      }
+    // Clicking own base token → deploy
+    if (hit.pi === G.humanIdx && tok.base) {
+      const dm = G.moves.find(m => m.type === 'deploy');
+      if (dm) { goWithClr(G.selCard, dm); return; }
       return;
     }
 
-    executeWithColorChoice(game.selectedCardIndex, move);
+    // Clicking own on-board token → move
+    if (hit.pi === G.humanIdx) {
+      const mm = G.moves.find(m => m.type === 'move' && m.ti === hit.ti);
+      if (mm) { goWithClr(G.selCard, mm); return; }
+      return;
+    }
+
+    // Clicking opponent token → swap0
+    const sm = G.moves.find(m => m.type === 'swap0' && m.oppPI === hit.pi && m.oppTI === hit.ti);
+    if (sm) { goWithClr(G.selCard, sm); return; }
   }
 
-  /** If wild card, ask for color; otherwise execute directly. */
-  function executeWithColorChoice(cardIndex, move) {
-    const card = game.humanPlayer().hand[cardIndex];
-    if (card.type === 'wild' || card.type === 'wild4') {
-      showColorModal(color => {
-        executeHumanPlay(cardIndex, move, color);
-      });
+  function goWithClr(ci, move) {
+    const cd = G.human().hand[ci];
+    if (cd.t === 'wild' || cd.t === 'w4') {
+      showClrPick(clr => go(ci, move, clr));
     } else {
-      executeHumanPlay(cardIndex, move, null);
+      go(ci, move, null);
     }
   }
 
-  /* ── Human: Execute Play ────────────────── */
+  /* ═══ Execute Human Play ═══ */
+  function go(ci, move, clr) {
+    G.phase = 'ANIM'; R.setHL([]);
 
-  function executeHumanPlay(cardIndex, move, chosenColor) {
-    game.phase = 'ANIMATING';
-    renderer.setHighlights([]);
+    const pi = G.humanIdx;
+    const ti = move.ti !== undefined ? move.ti : (move.type==='deploy' ? G.P[pi].tok.findIndex(t=>t.base) : move.myTI ?? 0);
+    const from = G.tokGrid(pi, ti);
 
-    const pi = game.humanIndex;
-    const fromGrids = {};
+    const res = G.exec(pi, ci, move, clr);
+    const rti = res.ti >= 0 ? res.ti : ti;
 
-    // Capture "from" positions for animation
-    if (move.type === 'move' || move.type === 'deploy') {
-      fromGrids[move.tokenIndex] = game.getTokenGridPos(pi, move.tokenIndex);
-    }
+    const needAnim = move.type === 'move' || move.type === 'deploy' || move.type === 'swap0';
 
-    const result = game.executePlay(pi, cardIndex, move, chosenColor);
-
-    // Animate if token moved
-    if ((move.type === 'move' || move.type === 'deploy') && fromGrids[move.tokenIndex]) {
-      const toGrid = game.getTokenGridPos(pi, move.tokenIndex);
-      renderer.animateMove(pi, move.tokenIndex, fromGrids[move.tokenIndex], toGrid, () => {
-        finishHumanTurn(result);
-      });
+    if (needAnim) {
+      const to = G.tokGrid(pi, rti);
+      R.animMove(pi, rti, from, to, () => finish(res));
     } else {
-      finishHumanTurn(result);
+      finish(res);
     }
   }
 
-  function finishHumanTurn(result) {
-    if (game.phase === 'GAME_OVER') { updateUI(); return; }
-
-    // Show LUNO button briefly if needed
-    updateUI();
-
-    // Wait a beat, then advance
-    const skipNext = (result.effect === 'skip' || result.effect === 'draw4skip'
-                      || (game.lastPlayedCard && game.lastPlayedCard.type === 'draw2' && result.effect === 'draw2'));
-
+  function finish(res) {
+    if (G.phase === 'OVER') { ui(); return; }
+    ui();
+    const skip = res.effect === 'skip' || res.effect === 'w4skip' || res.effect === 'd2';
     setTimeout(() => {
-      game.advanceTurn(skipNext);
-      updateUI();
-      if (game.currentPlayer().isAI && game.phase !== 'GAME_OVER') scheduleAI();
-    }, game.mustCallLuno === game.humanIndex ? 2500 : 600);
+      G.advance(skip); ui();
+      if (G.cur().ai && G.phase !== 'OVER') aiGo();
+    }, G.lunoNeeded === G.humanIdx ? 2500 : 550);
   }
 
-  /* ── Human: Draw ────────────────────────── */
-
-  function onDrawClick() {
-    if (!game.isHumanTurn() || game.phase !== 'SELECT_CARD') return;
-    game.drawInsteadOfPlay(game.humanIndex);
-    game.phase = 'ANIMATING';
-    updateUI();
+  /* ═══ Draw Card ═══ */
+  function onDraw() {
+    if (!G.isHuman() || G.phase !== 'CARD') return;
+    G.drawCard(G.humanIdx);
+    G.phase = 'ANIM'; ui();
     setTimeout(() => {
-      game.advanceTurn(false);
-      updateUI();
-      if (game.currentPlayer().isAI && game.phase !== 'GAME_OVER') scheduleAI();
-    }, 600);
+      G.advance(false); ui();
+      if (G.cur().ai && G.phase !== 'OVER') aiGo();
+    }, 550);
   }
 
-  /* ── Human: LUNO Call ───────────────────── */
-
-  function onLunoClick() {
-    game.callLuno(game.humanIndex);
-    document.getElementById('luno-btn').style.display = 'none';
+  /* ═══ LUNO Call ═══ */
+  function onLuno() {
+    G.callLuno(G.humanIdx);
+    document.getElementById('luno-btn').classList.add('hidden');
   }
 
-  /* ── AI Turn ────────────────────────────── */
-
-  function scheduleAI() {
-    if (game.phase === 'GAME_OVER') return;
-    game.phase = 'AI_TURN';
-    setTimeout(() => runAI(), AI_DELAY);
+  /* ═══ AI Turn ═══ */
+  function aiGo() {
+    if (G.phase === 'OVER') return;
+    G.phase = 'AI';
+    setTimeout(() => runAI(), AI_MS);
   }
 
   function runAI() {
-    if (game.phase === 'GAME_OVER') return;
-    const pi = game.currentPlayerIndex;
-    const decision = LUNO.AI.decide(game, pi);
+    if (G.phase === 'OVER') return;
+    const pi = G.curPI;
+    const dec = LUNO.AI.decide(G, pi);
 
-    if (decision.draw) {
-      game.drawInsteadOfPlay(pi);
-      updateUI();
-      setTimeout(() => {
-        game.advanceTurn(false);
-        updateUI();
-        if (game.currentPlayer().isAI && game.phase !== 'GAME_OVER') scheduleAI();
-      }, 500);
+    if (dec.draw) {
+      G.drawCard(pi); ui();
+      setTimeout(() => { G.advance(false); ui(); if(G.cur().ai&&G.phase!=='OVER')aiGo(); }, 450);
       return;
     }
 
-    const fromGrid = game.getTokenGridPos(pi, decision.move.tokenIndex || 0);
-    const result = game.executePlay(pi, decision.cardIndex, decision.move, decision.chosenColor);
+    const ti = dec.m.ti !== undefined ? dec.m.ti : (dec.m.type==='deploy' ? G.P[pi].tok.findIndex(t=>t.base) : dec.m.myTI ?? 0);
+    const from = G.tokGrid(pi, ti);
+    const res = G.exec(pi, dec.ci, dec.m, dec.clr);
+    const rti = res.ti >= 0 ? res.ti : ti;
 
-    // LUNO call
-    if (game.mustCallLuno === pi) {
-      if (LUNO.AI.shouldCallLuno()) game.callLuno(pi);
-    }
+    if (G.lunoNeeded === pi && LUNO.AI.shouldCallLuno()) G.callLuno(pi);
 
-    // Animate
-    const hasAnim = decision.move.type === 'move' || decision.move.type === 'deploy';
-    const ti = decision.move.tokenIndex || 0;
+    const needAnim = dec.m.type==='move'||dec.m.type==='deploy'||dec.m.type==='swap0';
 
-    const finishAI = () => {
-      if (game.phase === 'GAME_OVER') { updateUI(); return; }
-      const skipNext = (result.effect === 'skip' || result.effect === 'draw4skip'
-                        || (game.lastPlayedCard && game.lastPlayedCard.type === 'draw2' && result.effect === 'draw2'));
-      game.advanceTurn(skipNext);
-      updateUI();
-      if (game.currentPlayer().isAI && game.phase !== 'GAME_OVER') scheduleAI();
+    const done = () => {
+      if (G.phase === 'OVER') { ui(); return; }
+      const skip = res.effect==='skip'||res.effect==='w4skip'||res.effect==='d2';
+      G.advance(skip); ui();
+      if (G.cur().ai && G.phase !== 'OVER') aiGo();
     };
 
-    if (hasAnim) {
-      const toGrid = game.getTokenGridPos(pi, ti);
-      renderer.animateMove(pi, ti, fromGrid, toGrid, () => {
-        updateUI();
-        setTimeout(finishAI, 350);
-      });
+    if (needAnim) {
+      const to = G.tokGrid(pi, rti);
+      R.animMove(pi, rti, from, to, () => { ui(); setTimeout(done, 300); });
     } else {
-      updateUI();
-      setTimeout(finishAI, 400);
+      ui(); setTimeout(done, 350);
     }
   }
 
-  /* ── Modals ─────────────────────────────── */
-
-  function showColorModal(callback) {
-    const overlay = document.getElementById('modal-overlay');
-    const content = document.getElementById('modal-content');
-    overlay.style.display = 'flex';
-    content.innerHTML = `
-      <h2>🌈 Choose a Colour</h2>
-      <p>Pick the active colour for the next player to match</p>
-      <div class="color-choose">
-        <button data-color="red" style="color:${LUNO.COLOR_HEX.red}">🔴</button>
-        <button data-color="green" style="color:${LUNO.COLOR_HEX.green}">🟢</button>
-        <button data-color="yellow" style="color:${LUNO.COLOR_HEX.yellow}">🟡</button>
-        <button data-color="blue" style="color:${LUNO.COLOR_HEX.blue}">🔵</button>
-      </div>
-    `;
-    content.querySelectorAll('.color-choose button').forEach(btn => {
-      btn.addEventListener('click', () => {
-        overlay.style.display = 'none';
-        callback(btn.dataset.color);
-      });
+  /* ═══ Modals ═══ */
+  function showClrPick(cb) {
+    const bg = document.getElementById('modal-bg');
+    const md = document.getElementById('modal');
+    bg.classList.remove('hidden');
+    md.innerHTML = `<h2>🌈 Pick a Colour</h2><p>Choose the active colour</p>
+      <div class="mchoose">
+        <button data-c="red" style="color:${LUNO.HEX.red}">🔴</button>
+        <button data-c="green" style="color:${LUNO.HEX.green}">🟢</button>
+        <button data-c="yellow" style="color:${LUNO.HEX.yellow}">🟡</button>
+        <button data-c="blue" style="color:${LUNO.HEX.blue}">🔵</button>
+      </div>`;
+    md.querySelectorAll('.mchoose button').forEach(b => {
+      b.addEventListener('click', () => { bg.classList.add('hidden'); cb(b.dataset.c); });
     });
   }
 
-  function showGameOverModal(winner) {
-    const overlay = document.getElementById('modal-overlay');
-    const content = document.getElementById('modal-content');
-    overlay.style.display = 'flex';
-    content.innerHTML = `
-      <div class="winner-text">🎉🏆🎉</div>
-      <h2 style="color:${LUNO.COLOR_HEX[winner.color]}">${winner.name} Wins!</h2>
-      <p>${winner.isAI ? 'Better luck next time!' : 'Congratulations, you won!'}</p>
-      <p style="font-size:.85rem; color:var(--text-dim)">Game lasted ${game.turnCount} turns</p>
-      <button class="modal-btn" onclick="location.reload()">🔄 Play Again</button>
-    `;
+  function showEnd(w) {
+    const bg = document.getElementById('modal-bg');
+    const md = document.getElementById('modal');
+    bg.classList.remove('hidden');
+    md.innerHTML = `<div class="big-emoji">🎉🏆🎉</div>
+      <h2 style="color:${LUNO.HEX[w.color]}">${w.name} Wins!</h2>
+      <p>${w.ai?'Better luck next time!':'Congratulations, you won!'}</p>
+      <p style="font-size:.8rem;color:var(--dim)">Game lasted ${G.turnN} turns</p>
+      <button class="mbtn" onclick="location.reload()">🔄 Play Again</button>`;
   }
 
 })();

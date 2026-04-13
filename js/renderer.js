@@ -1,568 +1,343 @@
-/* =============================================
-   LUNO — Renderer (Canvas Board + DOM Cards)
-   ============================================= */
+/* ═══════════════════════════════════════════
+   LUNO — Renderer (Canvas + DOM)
+   ═══════════════════════════════════════════ */
 
 LUNO.Renderer = class {
-
   constructor(canvas, game) {
-    this.canvas = canvas;
-    this.ctx    = canvas.getContext('2d');
-    this.game   = game;
-    this.cellSize = 0;
-    this.padding  = 0;
+    this.cv = canvas;
+    this.cx = canvas.getContext('2d');
+    this.G = game;
+    this.cs = 0; // cell size
 
-    // Animation state
-    this.animating    = false;
-    this.animTokenPI  = -1;
-    this.animTokenTI  = -1;
-    this.animFromX    = 0;
-    this.animFromY    = 0;
-    this.animToX      = 0;
-    this.animToY      = 0;
-    this.animProgress  = 0;
+    // Animation
+    this.anim = false;
+    this.aPI = -1; this.aTI = -1;
+    this.aFx = 0; this.aFy = 0; this.aTx = 0; this.aTy = 0; this.aP = 0;
 
-    // Highlighted squares (valid move destinations)
-    this.highlights = [];
-    // Token click targets (for hit detection)
-    this.tokenTargets = [];
+    this.hl = []; // highlights
+    this.tgt = []; // token click targets
 
-    this._resize();
-    window.addEventListener('resize', () => this._resize());
+    this._sz();
+    window.addEventListener('resize', () => this._sz());
   }
 
-  /* ── Sizing ─────────────────────────────── */
-
-  _resize() {
-    const container = this.canvas.parentElement;
-    const maxH = window.innerHeight - 200;
-    const maxW = container.clientWidth;
-    const size = Math.min(maxW, maxH, 660);
-    this.canvas.width  = size;
-    this.canvas.height = size;
-    this.cellSize = size / 15;
-    this.padding  = 0;
-    this.render();
+  _sz() {
+    const hdr = document.getElementById('hdr');
+    const foot = document.getElementById('foot');
+    const wrap = this.cv.parentElement;
+    const hh = hdr ? hdr.offsetHeight : 36;
+    const fh = foot ? foot.offsetHeight : 110;
+    const avH = window.innerHeight - hh - fh - 12;
+    const avW = wrap.clientWidth - 12;
+    const s = Math.min(avW, avH, 760);
+    this.cv.width = s; this.cv.height = s;
+    this.cs = s / 15;
+    this.draw();
   }
 
-  /* ── Grid helpers ───────────────────────── */
+  gx(c) { return c * this.cs; }
+  gy(r) { return r * this.cs; }
 
-  gx(col) { return col * this.cellSize; }
-  gy(row) { return row * this.cellSize; }
-
-  /* ── Master Render ──────────────────────── */
-
-  render() {
-    const ctx = this.ctx;
-    const cs  = this.cellSize;
-    const w   = this.canvas.width;
-
-    ctx.clearRect(0, 0, w, w);
-
-    // Background
-    ctx.fillStyle = '#0c1018';
-    ctx.fillRect(0, 0, w, w);
-
-    this._drawBases();
-    this._drawCross();
-    this._drawPathSquares();
-    this._drawHomeColumns();
-    this._drawCenter();
-    this._drawHighlights();
-    this._drawTokens();
+  /* ── Master draw ── */
+  draw() {
+    const cx = this.cx, w = this.cv.width;
+    cx.clearRect(0, 0, w, w);
+    cx.fillStyle = '#0d1120';
+    this._rrF(0, 0, w, w, 14);
+    this._bases(); this._cross(); this._path(); this._homeCols(); this._center();
+    this._highlights(); this._tokens();
   }
 
-  /* ── Board Parts ────────────────────────── */
-
-  _drawBases() {
-    const ctx = this.ctx, cs = this.cellSize;
+  /* ── Bases ── */
+  _bases() {
+    const cx = this.cx, cs = this.cs;
+    const bgc = { red: '#991f35', green: '#00642e', yellow: '#9e8600', blue: '#1a47b8' };
+    const slc = { red: 'rgba(255,59,92,.22)', green: 'rgba(0,200,83,.22)', yellow: 'rgba(255,214,0,.22)', blue: 'rgba(68,138,255,.22)' };
     for (let pi = 0; pi < 4; pi++) {
-      const [c0,r0,c1,r1] = LUNO.BASE_BOUNDS[pi];
-      const color = LUNO.PLAYER_COLORS[pi];
-      const hex   = LUNO.COLOR_DARK[color];
-
-      // Base rectangle
-      ctx.fillStyle = hex;
-      this._roundRect(this.gx(c0)+2, this.gy(r0)+2,
-                      (c1-c0+1)*cs - 4, (r1-r0+1)*cs - 4, 12);
-      ctx.fill();
-
-      // Inner lighter region for token slots
-      const inset = cs * 0.8;
-      ctx.fillStyle = '#0c1018';
-      this._roundRect(this.gx(c0) + inset, this.gy(r0) + inset,
-                      (c1-c0+1)*cs - inset*2, (r1-r0+1)*cs - inset*2, 10);
-      ctx.fill();
-
-      // Token slots (circles)
-      ctx.fillStyle = hex + '80';
+      const [c0, r0, c1, r1] = LUNO.BASE_RECT[pi];
+      const clr = LUNO.COLORS[pi];
+      // Outer
+      const g = cx.createLinearGradient(this.gx(c0), this.gy(r0), this.gx(c1 + 1), this.gy(r1 + 1));
+      g.addColorStop(0, bgc[clr]); g.addColorStop(1, LUNO.HEX[clr] + '30');
+      cx.fillStyle = g;
+      this._rrF(this.gx(c0) + 2, this.gy(r0) + 2, (c1 - c0 + 1) * cs - 4, (r1 - r0 + 1) * cs - 4, 14);
+      // Inner
+      const inset = cs * .7;
+      cx.fillStyle = '#0d1120';
+      this._rrF(this.gx(c0) + inset, this.gy(r0) + inset, (c1 - c0 + 1) * cs - inset * 2, (r1 - r0 + 1) * cs - inset * 2, 10);
+      // Slots
+      cx.fillStyle = slc[clr];
       for (let ti = 0; ti < 4; ti++) {
-        const [bc, br] = LUNO.BASE_POSITIONS[pi][ti];
-        ctx.beginPath();
-        ctx.arc(this.gx(bc), this.gy(br), cs*0.36, 0, Math.PI*2);
-        ctx.fill();
+        const [bx, by] = LUNO.BASE_POS[pi][ti];
+        cx.beginPath(); cx.arc(this.gx(bx), this.gy(by), cs * .34, 0, Math.PI * 2); cx.fill();
+        cx.strokeStyle = LUNO.HEX[clr] + '28'; cx.lineWidth = 1; cx.stroke();
       }
     }
   }
 
-  _drawCross() {
-    const ctx = this.ctx, cs = this.cellSize;
-    // Vertical arm
-    ctx.fillStyle = '#141824';
-    ctx.fillRect(this.gx(6), this.gy(0), cs*3, cs*15);
-    // Horizontal arm
-    ctx.fillRect(this.gx(0), this.gy(6), cs*15, cs*3);
-    // Grid lines (subtle)
-    ctx.strokeStyle = '#ffffff08';
-    ctx.lineWidth = 0.5;
-    for (let r = 0; r <= 14; r++) {
-      for (let c = 0; c <= 14; c++) {
-        if (this._isPathArea(c, r)) {
-          ctx.strokeRect(this.gx(c)+0.5, this.gy(r)+0.5, cs-1, cs-1);
-        }
+  /* ── Cross arms ── */
+  _cross() {
+    const cx = this.cx, cs = this.cs, w = this.cv.width;
+    cx.fillStyle = '#131830';
+    cx.fillRect(this.gx(6), 0, cs * 3, w);
+    cx.fillRect(0, this.gy(6), w, cs * 3);
+    cx.strokeStyle = 'rgba(255,255,255,.035)'; cx.lineWidth = .5;
+    for (let r = 0; r <= 14; r++)
+      for (let c = 0; c <= 14; c++)
+        if ((c >= 6 && c <= 8) || (r >= 6 && r <= 8))
+          cx.strokeRect(this.gx(c) + .5, this.gy(r) + .5, cs - 1, cs - 1);
+  }
+
+  /* ── Path squares ── */
+  _path() {
+    const cx = this.cx, cs = this.cs;
+    for (let i = 0; i < LUNO.PATH.length; i++) {
+      const [c, r] = LUNO.PATH[i];
+      const zc = LUNO.zoneOf(i), hex = LUNO.HEX[zc];
+      const safe = LUNO.SAFE.includes(i), start = LUNO.STARTS.includes(i);
+      cx.fillStyle = start ? hex + '55' : hex + '10';
+      this._rrF(this.gx(c) + 1.5, this.gy(r) + 1.5, cs - 3, cs - 3, 3);
+      cx.strokeStyle = hex + '30'; cx.lineWidth = 1;
+      this._rrS(this.gx(c) + 1.5, this.gy(r) + 1.5, cs - 3, cs - 3, 3);
+      if (safe) {
+        cx.fillStyle = hex + 'cc'; cx.font = `${cs * .4}px serif`;
+        cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.fillText('★', this.gx(c) + cs / 2, this.gy(r) + cs / 2);
+      }
+      if (start) {
+        cx.fillStyle = hex; cx.font = `bold ${cs * .22}px sans-serif`;
+        cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.fillText('▶', this.gx(c) + cs / 2, this.gy(r) + cs * .8);
       }
     }
   }
 
-  _isPathArea(c, r) {
-    return (c >= 6 && c <= 8) || (r >= 6 && r <= 8);
-  }
-
-  _drawPathSquares() {
-    const ctx = this.ctx, cs = this.cellSize;
-    const path = LUNO.MAIN_PATH;
-
-    for (let i = 0; i < path.length; i++) {
-      const [c, r] = path[i];
-      const zoneColor = LUNO.getZoneColor(i);
-      const hex = LUNO.COLOR_HEX[zoneColor];
-      const isSafe = LUNO.SAFE_POSITIONS.includes(i);
-      const isStart = LUNO.PLAYER_STARTS.includes(i);
-
-      // Fill
-      ctx.fillStyle = isStart ? hex + '50' : (LUNO.COLOR_BG[zoneColor] || '#ffffff08');
-      ctx.fillRect(this.gx(c)+1, this.gy(r)+1, cs-2, cs-2);
-
-      // Border tint
-      ctx.strokeStyle = hex + '40';
-      ctx.lineWidth = 1;
-      ctx.strokeRect(this.gx(c)+1.5, this.gy(r)+1.5, cs-3, cs-3);
-
-      // Safe zone star
-      if (isSafe) {
-        ctx.fillStyle = hex;
-        ctx.font = `${cs*0.45}px serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('★', this.gx(c) + cs/2, this.gy(r) + cs/2);
-      }
-
-      // Start arrow
-      if (isStart) {
-        ctx.fillStyle = hex + 'a0';
-        ctx.font = `bold ${cs*0.3}px ${getComputedStyle(document.body).fontFamily}`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText('▶', this.gx(c) + cs/2, this.gy(r) + cs*0.82);
-      }
-    }
-  }
-
-  _drawHomeColumns() {
-    const ctx = this.ctx, cs = this.cellSize;
+  /* ── Home columns ── */
+  _homeCols() {
+    const cx = this.cx, cs = this.cs;
     for (let pi = 0; pi < 4; pi++) {
-      const color = LUNO.PLAYER_COLORS[pi];
-      const hex   = LUNO.COLOR_HEX[color];
-      const cols  = LUNO.HOME_COLUMNS[pi];
+      const hex = LUNO.HEX[LUNO.COLORS[pi]];
       for (let h = 0; h < 6; h++) {
-        const [c, r] = cols[h];
-        const alpha = 0.15 + (h / 5) * 0.35;
-        ctx.fillStyle = hex + Math.round(alpha * 255).toString(16).padStart(2,'0');
-        ctx.fillRect(this.gx(c)+1, this.gy(r)+1, cs-2, cs-2);
-
-        // Home index label
-        ctx.fillStyle = hex + '70';
-        ctx.font = `bold ${cs*0.28}px sans-serif`;
-        ctx.textAlign = 'center';
-        ctx.textBaseline = 'middle';
-        ctx.fillText(h+1, this.gx(c) + cs/2, this.gy(r) + cs/2);
+        const [c, r] = LUNO.HOME_COL[pi][h];
+        const a = Math.round((0.1 + h / 5 * 0.4) * 255).toString(16).padStart(2, '0');
+        cx.fillStyle = hex + a;
+        this._rrF(this.gx(c) + 2, this.gy(r) + 2, cs - 4, cs - 4, 3);
+        cx.fillStyle = hex + '55'; cx.font = `bold ${cs * .24}px sans-serif`;
+        cx.textAlign = 'center'; cx.textBaseline = 'middle';
+        cx.fillText(h + 1, this.gx(c) + cs / 2, this.gy(r) + cs / 2);
       }
     }
   }
 
-  _drawCenter() {
-    const ctx = this.ctx, cs = this.cellSize;
-    const cx = this.gx(7) + cs/2;
-    const cy = this.gy(7) + cs/2;
-
-    // 4 coloured triangles forming a diamond
-    const colors = [LUNO.COLOR_HEX.red, LUNO.COLOR_HEX.yellow, LUNO.COLOR_HEX.green, LUNO.COLOR_HEX.blue];
-    const angles = [Math.PI/2, Math.PI, -Math.PI/2, 0]; // bottom, left, top, right
-    const r = cs * 1.3;
-
+  /* ── Center ── */
+  _center() {
+    const cx = this.cx, cs = this.cs;
+    const mx = this.gx(7) + cs / 2, my = this.gy(7) + cs / 2, r = cs * 1.35;
+    const cols = [LUNO.HEX.red, LUNO.HEX.yellow, LUNO.HEX.green, LUNO.HEX.blue];
+    const angs = [Math.PI / 2, Math.PI, -Math.PI / 2, 0];
     for (let i = 0; i < 4; i++) {
-      const a = angles[i];
-      ctx.fillStyle = colors[i] + '35';
-      ctx.beginPath();
-      ctx.moveTo(cx, cy);
-      ctx.lineTo(cx + Math.cos(a - 0.7) * r, cy + Math.sin(a - 0.7) * r);
-      ctx.lineTo(cx + Math.cos(a + 0.7) * r, cy + Math.sin(a + 0.7) * r);
-      ctx.closePath();
-      ctx.fill();
+      cx.fillStyle = cols[i] + '28';
+      cx.beginPath(); cx.moveTo(mx, my);
+      cx.lineTo(mx + Math.cos(angs[i] - .72) * r, my + Math.sin(angs[i] - .72) * r);
+      cx.lineTo(mx + Math.cos(angs[i] + .72) * r, my + Math.sin(angs[i] + .72) * r);
+      cx.closePath(); cx.fill();
     }
-
-    // Center circle
-    ctx.fillStyle = '#0c1018';
-    ctx.beginPath();
-    ctx.arc(cx, cy, cs * 0.5, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#a855f7';
-    ctx.font = `bold ${cs*0.35}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('HOME', cx, cy);
+    const cg = cx.createRadialGradient(mx, my, 0, mx, my, cs * .55);
+    cg.addColorStop(0, '#1a1f35'); cg.addColorStop(1, '#0d1120');
+    cx.fillStyle = cg; cx.beginPath(); cx.arc(mx, my, cs * .55, 0, Math.PI * 2); cx.fill();
+    cx.strokeStyle = 'rgba(179,136,255,.28)'; cx.lineWidth = 2; cx.stroke();
+    cx.fillStyle = '#b388ff'; cx.font = `bold ${cs * .3}px sans-serif`;
+    cx.textAlign = 'center'; cx.textBaseline = 'middle'; cx.fillText('HOME', mx, my);
   }
 
-  /* ── Tokens ────────────────────────────── */
-
-  _drawTokens() {
-    const ctx = this.ctx, cs = this.cellSize;
-    this.tokenTargets = [];
-
+  /* ── Tokens ── */
+  _tokens() {
+    const cx = this.cx, cs = this.cs; this.tgt = [];
     for (let pi = 0; pi < 4; pi++) {
-      const color = LUNO.PLAYER_COLORS[pi];
-      const hex   = LUNO.COLOR_HEX[color];
-
+      const hex = LUNO.HEX[LUNO.COLORS[pi]], clr = LUNO.COLORS[pi];
       for (let ti = 0; ti < 4; ti++) {
-        const tok = this.game.players[pi].tokens[ti];
-        let [gc, gr] = this.game.getTokenGridPos(pi, ti);
-
-        // Skip if animating this specific token (drawn separately)
-        if (this.animating && this.animTokenPI === pi && this.animTokenTI === ti) continue;
-
-        // Slight offset for stacked tokens
-        const offset = this._stackOffset(pi, ti, gc, gr);
-        const sx = this.gx(gc) + offset.dx;
-        const sy = this.gy(gr) + offset.dy;
-        const radius = tok.inBase ? cs * 0.3 : cs * 0.34;
-
-        this._drawOneToken(sx, sy, radius, hex, color, ti, tok.finished);
-
-        // Save target for click detection
-        this.tokenTargets.push({ pi, ti, x: sx, y: sy, r: radius });
+        if (this.anim && this.aPI === pi && this.aTI === ti) continue;
+        const t = this.G.P[pi].tok[ti];
+        let [gc, gr] = this.G.tokGrid(pi, ti);
+        const off = this._stackOff(pi, ti, gc, gr);
+        const sx = this.gx(gc) + off.dx, sy = this.gy(gr) + off.dy;
+        const rad = t.base ? cs * .27 : cs * .31;
+        this._tok(sx, sy, rad, hex, clr, ti, t.done);
+        this.tgt.push({ pi, ti, x: sx, y: sy, r: rad + 5 });
       }
     }
-
-    // Draw animating token on top
-    if (this.animating) {
-      const pi = this.animTokenPI;
-      const ti = this.animTokenTI;
-      const hex = LUNO.COLOR_HEX[LUNO.PLAYER_COLORS[pi]];
-      const color = LUNO.PLAYER_COLORS[pi];
-      const t = this.animProgress;
-      const x = this.animFromX + (this.animToX - this.animFromX) * t;
-      const y = this.animFromY + (this.animToY - this.animFromY) * t;
-      // Bounce arc
-      const bounce = -Math.sin(t * Math.PI) * this.cellSize * 0.6;
-      this._drawOneToken(x, y + bounce, this.cellSize * 0.38, hex, color, ti, false);
+    if (this.anim) {
+      const hex = LUNO.HEX[LUNO.COLORS[this.aPI]], clr = LUNO.COLORS[this.aPI];
+      const t = this.aP;
+      const x = this.aFx + (this.aTx - this.aFx) * t, y = this.aFy + (this.aTy - this.aFy) * t;
+      const bounce = -Math.sin(t * Math.PI) * this.cs * .55;
+      this._tok(x, y + bounce, this.cs * .34, hex, clr, this.aTI, false);
     }
   }
 
-  _drawOneToken(x, y, r, hex, colorName, ti, finished) {
-    const ctx = this.ctx;
-
-    // Shadow
-    ctx.fillStyle = '#00000040';
-    ctx.beginPath();
-    ctx.arc(x, y + 3, r, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Body
-    const grad = ctx.createRadialGradient(x - r*0.3, y - r*0.3, 0, x, y, r);
-    grad.addColorStop(0, LUNO.COLOR_LIGHT[colorName] || hex);
-    grad.addColorStop(1, hex);
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(x, y, r, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Border
-    ctx.strokeStyle = '#ffffff30';
-    ctx.lineWidth = 1.5;
-    ctx.stroke();
-
-    // Number
-    ctx.fillStyle = '#fff';
-    ctx.font = `bold ${r * 0.9}px sans-serif`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(finished ? '✓' : (ti + 1), x, y + 1);
+  _tok(x, y, r, hex, clr, ti, done) {
+    const cx = this.cx;
+    cx.fillStyle = 'rgba(0,0,0,.3)'; cx.beginPath(); cx.arc(x, y + 2, r, 0, Math.PI * 2); cx.fill();
+    const g = cx.createRadialGradient(x - r * .25, y - r * .25, 0, x, y, r);
+    g.addColorStop(0, LUNO.LITE[clr] || '#fff'); g.addColorStop(.7, hex); g.addColorStop(1, LUNO.DARK[clr] || hex);
+    cx.fillStyle = g; cx.beginPath(); cx.arc(x, y, r, 0, Math.PI * 2); cx.fill();
+    cx.fillStyle = 'rgba(255,255,255,.18)'; cx.beginPath(); cx.arc(x - r * .15, y - r * .2, r * .4, 0, Math.PI * 2); cx.fill();
+    cx.strokeStyle = 'rgba(255,255,255,.3)'; cx.lineWidth = 1.5; cx.beginPath(); cx.arc(x, y, r, 0, Math.PI * 2); cx.stroke();
+    cx.fillStyle = '#fff'; cx.font = `bold ${r * .85}px sans-serif`;
+    cx.textAlign = 'center'; cx.textBaseline = 'middle';
+    cx.fillText(done ? '✓' : (ti + 1), x, y + 1);
   }
 
-  _stackOffset(pi, ti, gc, gr) {
-    // If multiple tokens share the same grid cell, offset them
-    let count = 0;
-    let myIndex = 0;
-    for (let t = 0; t < 4; t++) {
-      const [oc, or] = this.game.getTokenGridPos(pi, t);
-      if (Math.abs(oc - gc) < 0.1 && Math.abs(or - gr) < 0.1) {
-        if (t < ti) myIndex++;
-        count++;
-      }
-    }
-    // Also check other players at same position
-    for (let op = 0; op < 4; op++) {
-      if (op === pi) continue;
-      for (let t = 0; t < 4; t++) {
-        const [oc, or] = this.game.getTokenGridPos(op, t);
-        if (Math.abs(oc - gc) < 0.1 && Math.abs(or - gr) < 0.1) {
-          count++;
-        }
-      }
-    }
-    if (count <= 1) return { dx: 0, dy: 0 };
-    const offsets = [[-4,-4],[4,-4],[-4,4],[4,4]];
-    const o = offsets[myIndex % 4] || [0,0];
-    return { dx: o[0], dy: o[1] };
+  _stackOff(pi, ti, gc, gr) {
+    let n = 0, mi = 0;
+    for (let t = 0; t < 4; t++) { const [a, b] = this.G.tokGrid(pi, t); if (Math.abs(a - gc) < .1 && Math.abs(b - gr) < .1) { if (t < ti) mi++; n++; } }
+    for (let op = 0; op < 4; op++) { if (op === pi) continue; for (let t = 0; t < 4; t++) { const [a, b] = this.G.tokGrid(op, t); if (Math.abs(a - gc) < .1 && Math.abs(b - gr) < .1) n++; } }
+    if (n <= 1) return { dx: 0, dy: 0 };
+    const o = [[-5, -5], [5, -5], [-5, 5], [5, 5]]; return { dx: o[mi % 4][0], dy: o[mi % 4][1] };
   }
 
-  /* ── Highlights ────────────────────────── */
+  /* ── Highlights ── */
+  setHL(m) { this.hl = m || []; }
 
-  setHighlights(moves) {
-    this.highlights = moves || [];
-  }
-
-  _drawHighlights() {
-    const ctx = this.ctx, cs = this.cellSize;
-    for (const move of this.highlights) {
-      if (move.type === 'move' && move.dest) {
+  _highlights() {
+    const cx = this.cx, cs = this.cs, t = Date.now() / 600;
+    const pa = .5 + .3 * Math.sin(t);
+    for (const m of this.hl) {
+      if (m.type === 'move' && m.dest) {
         let gc, gr;
-        if (move.dest.pathPos >= 0) {
-          [gc, gr] = LUNO.MAIN_PATH[move.dest.pathPos];
-        } else if (move.dest.homePos >= 0) {
-          const pi = this.game.currentPlayerIndex;
-          [gc, gr] = LUNO.HOME_COLUMNS[pi][move.dest.homePos];
-        }
+        if (m.dest.pos >= 0) [gc, gr] = LUNO.PATH[m.dest.pos];
+        else if (m.dest.home >= 0) [gc, gr] = LUNO.HOME_COL[this.G.curPI][m.dest.home];
         if (gc !== undefined) {
-          ctx.strokeStyle = '#a855f7';
-          ctx.lineWidth = 2.5;
-          ctx.setLineDash([4, 4]);
-          ctx.strokeRect(this.gx(gc)+3, this.gy(gr)+3, cs-6, cs-6);
-          ctx.setLineDash([]);
-
-          // Step count label
-          ctx.fillStyle = '#a855f7';
-          ctx.font = `bold ${cs*0.24}px sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'top';
-          ctx.fillText(move.steps, this.gx(gc) + cs/2, this.gy(gr) + cs*0.05);
+          cx.strokeStyle = `rgba(179,136,255,${pa})`; cx.lineWidth = 3;
+          cx.setLineDash([5, 3]); this._rrS(this.gx(gc) + 3, this.gy(gr) + 3, cs - 6, cs - 6, 4); cx.setLineDash([]);
+          cx.fillStyle = '#b388ff'; cx.font = `bold ${cs * .2}px sans-serif`;
+          cx.textAlign = 'center'; cx.textBaseline = 'top'; cx.fillText(`+${m.steps}`, this.gx(gc) + cs / 2, this.gy(gr) + 2);
         }
       }
-      if (move.type === 'deploy') {
-        const pi = this.game.currentPlayerIndex;
-        const [gc, gr] = LUNO.MAIN_PATH[LUNO.PLAYER_STARTS[pi]];
-        ctx.strokeStyle = '#2ed573';
-        ctx.lineWidth = 3;
-        ctx.setLineDash([5, 3]);
-        ctx.strokeRect(this.gx(gc)+3, this.gy(gr)+3, cs-6, cs-6);
-        ctx.setLineDash([]);
+      if (m.type === 'deploy') {
+        const pi = this.G.curPI;
+        const [gc, gr] = LUNO.PATH[LUNO.STARTS[pi]];
+        cx.strokeStyle = `rgba(0,200,83,${pa})`; cx.lineWidth = 3;
+        cx.setLineDash([5, 3]); this._rrS(this.gx(gc) + 3, this.gy(gr) + 3, cs - 6, cs - 6, 4); cx.setLineDash([]);
+        cx.fillStyle = '#00c853'; cx.font = `bold ${cs * .18}px sans-serif`;
+        cx.textAlign = 'center'; cx.textBaseline = 'bottom'; cx.fillText('DEPLOY', this.gx(gc) + cs / 2, this.gy(gr) - 1);
+        // Glow on base tokens
+        for (let ti = 0; ti < 4; ti++) {
+          if (this.G.P[pi].tok[ti].base) {
+            const [bx, by] = LUNO.BASE_POS[pi][ti];
+            cx.strokeStyle = `rgba(0,200,83,${pa * .7})`; cx.lineWidth = 2.5; cx.setLineDash([]);
+            cx.beginPath(); cx.arc(this.gx(bx), this.gy(by), cs * .4, 0, Math.PI * 2); cx.stroke();
+          }
+        }
+      }
+      if (m.type === 'swap0') {
+        // Highlight opponent token
+        const [gc, gr] = LUNO.PATH[this.G.P[m.oppPI].tok[m.oppTI].pos];
+        cx.strokeStyle = `rgba(255,59,92,${pa})`; cx.lineWidth = 2.5;
+        cx.setLineDash([4, 3]); this._rrS(this.gx(gc) + 3, this.gy(gr) + 3, cs - 6, cs - 6, 4); cx.setLineDash([]);
+        cx.fillStyle = '#ff3b5c'; cx.font = `bold ${cs * .18}px sans-serif`;
+        cx.textAlign = 'center'; cx.textBaseline = 'bottom'; cx.fillText('SWAP', this.gx(gc) + cs / 2, this.gy(gr) - 1);
       }
     }
   }
 
-  /* ── Token Move Animation ──────────────── */
-
-  animateMove(pi, ti, fromGrid, toGrid, callback) {
-    this.animating   = true;
-    this.animTokenPI = pi;
-    this.animTokenTI = ti;
-    this.animFromX   = this.gx(fromGrid[0]);
-    this.animFromY   = this.gy(fromGrid[1]);
-    this.animToX     = this.gx(toGrid[0]);
-    this.animToY     = this.gy(toGrid[1]);
-    this.animProgress = 0;
-
-    const duration = 400;
-    const start = performance.now();
-
-    const step = (now) => {
-      const t = Math.min((now - start) / duration, 1);
-      this.animProgress = this._easeOutBack(t);
-      this.render();
-      if (t < 1) {
-        requestAnimationFrame(step);
-      } else {
-        this.animating = false;
-        callback && callback();
-      }
+  /* ── Animation ── */
+  animMove(pi, ti, from, to, cb) {
+    this.anim = true; this.aPI = pi; this.aTI = ti;
+    this.aFx = this.gx(from[0]); this.aFy = this.gy(from[1]);
+    this.aTx = this.gx(to[0]); this.aTy = this.gy(to[1]); this.aP = 0;
+    const dur = 400, st = performance.now();
+    const step = now => {
+      const t = Math.min((now - st) / dur, 1);
+      this.aP = 1 + 2.70158 * Math.pow(t - 1, 3) + 1.70158 * Math.pow(t - 1, 2); // easeOutBack
+      this.draw();
+      if (t < 1) requestAnimationFrame(step); else { this.anim = false; cb && cb(); }
     };
     requestAnimationFrame(step);
   }
 
-  _easeOutBack(t) {
-    const c1 = 1.70158;
-    const c3 = c1 + 1;
-    return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
-  }
-
-  /* ── DOM: Card Rendering ───────────────── */
-
-  renderHand(player, selectedIndex, playableIndices) {
-    const container = document.getElementById('player-hand');
-    container.innerHTML = '';
-
-    player.hand.forEach((card, i) => {
-      const el = this._createCardEl(card, false);
-      const playable = playableIndices.includes(i);
-      if (playable) el.classList.add('card-playable');
-      else el.classList.add('card-disabled');
-      if (i === selectedIndex) el.classList.add('card-selected');
-
-      el.dataset.index = i;
-      container.appendChild(el);
+  /* ── DOM: Cards ── */
+  renderHand(p, selIdx, playable) {
+    const c = document.getElementById('hand'); c.innerHTML = '';
+    p.hand.forEach((cd, i) => {
+      const el = this._cardEl(cd, false);
+      if (playable.includes(i)) el.classList.add('cp'); else el.classList.add('cd');
+      if (i === selIdx) el.classList.add('cs');
+      el.dataset.i = i; c.appendChild(el);
     });
   }
 
-  renderLastCard(card) {
-    const container = document.getElementById('last-card');
-    container.innerHTML = '';
-    if (card) {
-      container.appendChild(this._createCardEl(card, true));
-    }
+  renderLast(cd) {
+    const c = document.getElementById('last-card'); c.innerHTML = '';
+    if (cd) c.appendChild(this._cardEl(cd, true));
   }
 
-  renderActiveColor(color) {
-    const el = document.getElementById('active-color-display');
-    if (color) {
-      el.textContent = `Active: ${color.toUpperCase()}`;
-      el.style.background = (LUNO.COLOR_HEX[color] || '#888') + '30';
-      el.style.color = LUNO.COLOR_HEX[color] || '#fff';
-    } else {
-      el.textContent = '';
-      el.style.background = 'transparent';
-    }
+  renderClr(clr) {
+    const el = document.getElementById('active-clr');
+    if (clr) { el.textContent = `Active: ${clr.toUpperCase()}`; el.style.background = (LUNO.HEX[clr] || '#888') + '22'; el.style.color = LUNO.HEX[clr] || '#fff'; }
+    else { el.textContent = ''; el.style.background = 'transparent'; }
   }
 
-  _createCardEl(card, mini) {
-    const div = document.createElement('div');
-    div.className = `card ${LUNO.cardCSSClass(card)}${mini ? ' card-mini' : ''}`;
-
-    const val = document.createElement('div');
-    val.className = 'card-value';
-    val.textContent = LUNO.cardLabel(card);
-    div.appendChild(val);
-
-    const typeName = LUNO.cardTypeName(card);
-    if (typeName) {
-      const tn = document.createElement('div');
-      tn.className = 'card-type';
-      tn.textContent = typeName;
-      div.appendChild(tn);
-    }
-
-    // Corner labels
+  _cardEl(cd, mini) {
+    const d = document.createElement('div');
+    d.className = `card ${LUNO.cClass(cd)}${mini ? ' mn' : ''}`;
+    const v = document.createElement('div'); v.className = 'cv'; v.textContent = LUNO.cLabel(cd); d.appendChild(v);
+    const tn = LUNO.cType(cd);
+    if (tn) { const t = document.createElement('div'); t.className = 'ct'; t.textContent = tn; d.appendChild(t); }
     if (!mini) {
-      const cornerText = LUNO.cardLabel(card);
-      const tl = document.createElement('div');
-      tl.className = 'card-corner top-left';
-      tl.textContent = cornerText;
-      div.appendChild(tl);
-      const br = document.createElement('div');
-      br.className = 'card-corner bottom-right';
-      br.textContent = cornerText;
-      div.appendChild(br);
+      const txt = LUNO.cLabel(cd);
+      const tl = document.createElement('div'); tl.className = 'cc tl'; tl.textContent = txt; d.appendChild(tl);
+      const br = document.createElement('div'); br.className = 'cc br'; br.textContent = txt; d.appendChild(br);
     }
-
-    return div;
+    return d;
   }
 
-  /* ── DOM: Info Panel ────────────────────── */
-
-  updatePlayerList() {
-    const container = document.getElementById('player-list');
-    container.innerHTML = '';
+  /* ── DOM: Info panel ── */
+  updPlayers() {
+    const c = document.getElementById('plist'); c.innerHTML = '';
     for (let pi = 0; pi < 4; pi++) {
-      const p = this.game.players[pi];
-      const row = document.createElement('div');
-      row.className = 'player-row' + (pi === this.game.currentPlayerIndex ? ' active' : '');
-
-      const dot = document.createElement('span');
-      dot.className = 'player-dot';
-      dot.style.backgroundColor = LUNO.COLOR_HEX[p.color];
-      row.appendChild(dot);
-
-      const name = document.createElement('span');
-      name.className = 'name';
-      name.textContent = p.name + (p.isAI ? ' 🤖' : ' 👤');
-      row.appendChild(name);
-
-      const cards = document.createElement('span');
-      cards.className = 'cards-count';
-      cards.textContent = `🃏${p.hand.length}`;
-      row.appendChild(cards);
-
-      const home = document.createElement('span');
-      home.className = 'tokens-home';
-      home.textContent = `🏠${p.tokensHome}/4`;
-      row.appendChild(home);
-
-      container.appendChild(row);
+      const p = this.G.P[pi];
+      const row = document.createElement('div'); row.className = 'prow' + (pi === this.G.curPI ? ' act' : '');
+      row.innerHTML = `<span class="pdot" style="background:${LUNO.HEX[p.color]}"></span>`
+        + `<span class="pname">${p.name}${p.ai ? ' 🤖' : ' 👤'}</span>`
+        + `<span class="pcards">🃏${p.hand.length}</span>`
+        + `<span class="phome">🏠${p.nHome}/4</span>`;
+      c.appendChild(row);
     }
   }
 
-  updateDrawPile() {
-    document.getElementById('draw-pile-count').textContent = this.game.drawPile.length;
+  updDeck() { document.getElementById('deck-n').textContent = this.G.drawPile.length; }
+
+  updTurn() {
+    const p = this.G.cur();
+    const tb = document.getElementById('turn-badge');
+    tb.textContent = `${LUNO.EMOJI[p.idx]} ${p.name}'s Turn`; tb.style.color = LUNO.HEX[p.color];
+    document.getElementById('dir-badge').textContent = this.G.dir === 1 ? '↻ CW' : '↺ CCW';
+    document.getElementById('turn-num').textContent = this.G.turnN;
   }
 
-  updateTurnIndicator() {
-    const p = this.game.currentPlayer();
-    const el = document.getElementById('turn-indicator');
-    el.textContent = `${LUNO.PLAYER_EMOJIS[p.index]} ${p.name}'s Turn`;
-    el.style.color = LUNO.COLOR_HEX[p.color];
-
-    const dir = document.getElementById('direction-indicator');
-    dir.textContent = this.game.direction === 1 ? '↻ Clockwise' : '↺ Counter-CW';
-
-    document.getElementById('turn-count').textContent = `Turn ${this.game.turnCount}`;
+  addLog(m) {
+    const c = document.getElementById('glog');
+    const e = document.createElement('div'); e.className = 'logln'; e.textContent = m;
+    c.prepend(e); while (c.children.length > 40) c.removeChild(c.lastChild);
   }
 
-  addLogEntry(msg) {
-    const container = document.getElementById('log-entries');
-    const entry = document.createElement('div');
-    entry.className = 'log-entry';
-    entry.textContent = msg;
-    container.prepend(entry);
-    // Trim old entries
-    while (container.children.length > 40) container.removeChild(container.lastChild);
+  setMsg(t) { document.getElementById('phase-msg').textContent = t; }
+
+  /* ── Canvas util ── */
+  _rrF(x, y, w, h, r) {
+    const c = this.cx; c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.arcTo(x + w, y, x + w, y + r, r);
+    c.lineTo(x + w, y + h - r); c.arcTo(x + w, y + h, x + w - r, y + h, r); c.lineTo(x + r, y + h); c.arcTo(x, y + h, x, y + h - r, r);
+    c.lineTo(x, y + r); c.arcTo(x, y, x + r, y, r); c.closePath(); c.fill();
+  }
+  _rrS(x, y, w, h, r) {
+    const c = this.cx; c.beginPath(); c.moveTo(x + r, y); c.lineTo(x + w - r, y); c.arcTo(x + w, y, x + w, y + r, r);
+    c.lineTo(x + w, y + h - r); c.arcTo(x + w, y + h, x + w - r, y + h, r); c.lineTo(x + r, y + h); c.arcTo(x, y + h, x, y + h - r, r);
+    c.lineTo(x, y + r); c.arcTo(x, y, x + r, y, r); c.closePath(); c.stroke();
   }
 
-  setPhaseHint(text) {
-    document.getElementById('phase-hint').textContent = text;
-  }
-
-  /* ── Utility ────────────────────────────── */
-
-  _roundRect(x, y, w, h, r) {
-    const ctx = this.ctx;
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.arcTo(x + w, y, x + w, y + r, r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
-    ctx.lineTo(x + r, y + h);
-    ctx.arcTo(x, y + h, x, y + h - r, r);
-    ctx.lineTo(x, y + r);
-    ctx.arcTo(x, y, x + r, y, r);
-    ctx.closePath();
-  }
-
-  /** Find which token (if any) is near a canvas click. */
-  hitTestToken(canvasX, canvasY) {
-    for (const tt of this.tokenTargets) {
-      const dx = canvasX - tt.x;
-      const dy = canvasY - tt.y;
-      if (dx*dx + dy*dy <= tt.r*tt.r * 1.6) return tt;
-    }
+  hitTok(cx, cy) {
+    for (const t of this.tgt) { const dx = cx - t.x, dy = cy - t.y; if (dx * dx + dy * dy <= t.r * t.r * 2.2) return t; }
     return null;
   }
 };
